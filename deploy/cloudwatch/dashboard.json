@@ -51,7 +51,7 @@
     {
       "type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
       "properties": {
-        "title": "Pipeline: duración del despliegue (s) y cobertura (%)", "region": "${REGION}", "view": "singleValue", "stat": "Maximum", "period": 86400,
+        "title": "Pipeline: duración del despliegue (s) y cobertura (%)", "region": "${REGION}", "view": "singleValue", "stat": "Maximum", "setPeriodToTimeRange": true, "sparkline": false,
         "metrics": [
           ["LogiFast/CICD", "DeployDurationSeconds", "Service", "envios-svc", "Environment", "produccion"],
           ["LogiFast/CICD", "TestCoveragePercent", "Service", "envios-svc", "Environment", "produccion"]

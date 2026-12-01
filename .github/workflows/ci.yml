@@ -712,6 +712,9 @@ jobs:
       - name: Checkout del repositorio
         uses: actions/checkout@v5
 
+      - name: Marcar inicio del despliegue (métrica DeployDurationSeconds)
+        run: echo "DEPLOY_STARTED_AT=$(date +%s)" >> "${GITHUB_ENV}"
+
       - name: Verificar credenciales temporales de AWS Academy
         env:
           HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' && secrets.AWS_SECRET_ACCESS_KEY != '' && secrets.AWS_SESSION_TOKEN != '' }}
@@ -818,6 +821,7 @@ jobs:
         run: |
           bash scripts/cloudwatch.sh setup | tee "${EVIDENCE_DIR}/08-cloudwatch-setup.log"
           GIT_COMMIT="${GITHUB_SHA}" PIPELINE_RUN="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            DEPLOY_DURATION_SECONDS="$(( $(date +%s) - DEPLOY_STARTED_AT ))" \
             JACOCO_CSV=target/site/jacoco/jacoco.csv ACCEPTANCE_JUNIT="${EVIDENCE_DIR}/aceptacion/acceptance-junit.xml" \
             bash scripts/cloudwatch.sh publish | tee "${EVIDENCE_DIR}/09-cloudwatch-publish.log"
 
