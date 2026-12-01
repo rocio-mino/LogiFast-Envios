@@ -14,19 +14,23 @@ Rama de trabajo: `feature/eft-martin-istio-cloudwatch`, creada desde `develop` (
 
 ## Evidencias (`evidencias/EFT/Martin/`)
 
-Se completan con ejecuciones reales:
+Capturas y salidas de ejecuciones reales (1 de diciembre de 2026, commit `78a8394`):
 
-| Archivo sugerido | Contenido |
+| Archivo | Contenido |
 |---|---|
 | `01-pr-checks.png` | PR de Martín con todos los checks en verde |
-| `02-kind-istio-aceptacion.png` | Job de pre-producción: verificación de Istio y tabla de aceptación 9/9 |
-| `03-environment-production.png` | Configuración del environment `production` (revisores) |
-| `04-aprobacion-despliegue.png` | Run en `main` esperando *Review deployments* y la aprobación |
-| `05-deploy-eks-resumen.png` | Resumen del job de EKS (imagen, digest, URL del gateway, dashboard CloudWatch) |
-| `06-pods-istio.png` | `kubectl get pods -n logifast` con 2/2 contenedores y recursos de Istio |
-| `07-grafana-istio.png` | Paneles de Istio en Grafana |
-| `08-cloudwatch-dashboard.png` | Dashboard `LogiFast-Envios` con datos |
-| `09-cloudwatch-container-insights.png` | Container Insights del clúster (consola) |
-| `10-hpa-carga.png` / `hpa-durante.txt` | Prueba de carga y HPA escalando |
-| `11-aceptacion-bloqueada.png` | Demostración de bloqueo por aceptación |
-| `12-recursos-eliminados.txt` | Salida de `./scripts/eks-cluster.sh delete` |
+| `02-kind-istio-aceptacion.png` | Pre-producción en kind: verificación de Istio y aceptación 9/9 |
+| `03-environment-production.png` | Environment `production`: revisores obligatorios, sin auto-aprobación, solo `main` |
+| `03b-checks-requeridos-develop.png` | Checks requeridos en la protección de ramas |
+| `04-aprobacion-despliegue.png` | API de GitHub: `rocio-mino` aprobó el despliegue a `production` (`can_admins_bypass: false`) |
+| `04a-eks-creado-cloudwatch-addon.png` | Clúster EKS creado con el add-on de CloudWatch |
+| `04b-production-deployments.png` | Historial de despliegues del environment `production` |
+| `05-deploy-eks-resumen.png` | Aceptación 9/9 en producción (p95 172 ms) y resumen del despliegue (imagen ECR, digest, URL) |
+| `05a-pipeline-main-deploy-eks.png` | Pipeline completo en `main` hasta *Deploy cloud (AWS EKS)* |
+| `05b-summary-snyk-sonar.png` | Resúmenes de Snyk y del Quality Gate de SonarCloud en el mismo run |
+| `06-pods-istio.txt` | Pods 2/2 (app + sidecar), Gateway, VirtualService, DestinationRule, PeerAuthentication STRICT, AuthorizationPolicy |
+| `08-cloudwatch-dashboard.png` | Dashboard `LogiFast-Envios` durante la prueba de carga |
+| `08b-cloudwatch-alarmas.png` | Las 3 alarmas en estado OK |
+| `09-cloudwatch-container-insights.png` | Container Insights del clúster `logifast-eks` |
+| `10-hpa-carga.txt` | Fortio: 75.074 peticiones, 100 % HTTP 200, ~417 qps; HPA escala de 2 a 4 réplicas |
+| `11-aceptacion-bloqueada-real.png` | Fallo real de AC-02 que bloqueó el despliegue |

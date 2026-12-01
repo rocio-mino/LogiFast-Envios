@@ -1,0 +1,62 @@
+~ $ cd ~/LogiFast-Envios && git pull -q && ./scripts/load-test.sh
+==> Estado inicial
+NAME         REFERENCE               TARGETS                        MINPODS   MAXPODS   REPLICAS   AGE
+envios-svc   Deployment/envios-svc   cpu: 1%/70%, memory: 68%/85%   2         4         2          38m
+NAME                          CPU(cores)   MEMORY(bytes)   
+envios-svc-747948bc9f-6m8vd   6m           303Mi           
+envios-svc-747948bc9f-tw4rh   6m           291Mi           
+postgres-d44748d87-qx588      17m          95Mi            
+==> Carga: 16 conexiones durante 180s contra http://istio-ingressgateway.istio-system/api/envios
+hora      réplicas_actuales/deseadas  objetivo_cpu
+19:39:49  2/2  1%
+19:40:05  2/2  1%
+19:40:22  2/2  62%
+19:40:38  2/4  149%
+19:40:55  4/4  226%
+19:41:12  4/4  189%
+19:41:28  4/4  104%
+19:41:45  4/4  42%
+19:42:02  4/4  98%
+19:42:18  4/4  92%
+19:42:35  4/4  82%
+[10]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 0.000597573 +/- 0 min 0.000597573 max 0.000597573 sum 0.000597573
+[11]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 0.00047798 +/- 0 min 0.00047798 max 0.00047798 sum 0.00047798
+[12]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 0.000364759 +/- 0 min 0.000364759 max 0.000364759 sum 0.000364759
+[13]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 0.000247694 +/- 0 min 0.000247694 max 0.000247694 sum 0.000247694
+[14]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 8.9114e-05 +/- 0 min 8.9114e-05 max 8.9114e-05 sum 8.9114e-05
+[15]   1 socket used, resolved to 10.100.141.209:80, connection timing : count 1 avg 0.00498868 +/- 0 min 0.00498868 max 0.00498868 sum 0.00498868
+Connection time histogram (s) : count 16 avg 0.0022527129 +/- 0.001513 min 8.9114e-05 max 0.00498868 sum 0.036043406
+# range, mid point, percentile, count
+>= 8.9114e-05 <= 0.001 , 0.000544557 , 37.50, 6
+> 0.002 <= 0.003 , 0.0025 , 62.50, 4
+> 0.003 <= 0.004 , 0.0035 , 93.75, 5
+> 0.004 <= 0.00498868 , 0.00449434 , 100.00, 1
+# target 50% 0.0025
+# target 75% 0.0034
+# target 90% 0.00388
+# target 99% 0.00483049
+# target 99.9% 0.00497286
+Sockets used: 16 (for perfect keepalive, would be 16)
+Uniform: false, Jitter: false, Catchup allowed: true
+IP addresses distribution:
+10.100.141.209:80: 16
+Code 200 : 75074 (100.0 %)
+Response Header Sizes : count 75074 avg 171.86563 +/- 0.3981 min 171 max 174 sum 12902640
+Response Body/Total Sizes : count 75074 avg 183.86563 +/- 0.3981 min 183 max 186 sum 13803528
+All done 75074 calls (plus 16 warmup) 38.361 ms avg, 417.1 qps
+==> Estado final (el HPA baja réplicas gradualmente: ventana de 180 s)
+NAME         REFERENCE               TARGETS                         MINPODS   MAXPODS   REPLICAS   AGE
+envios-svc   Deployment/envios-svc   cpu: 91%/70%, memory: 74%/85%   2         4         4          41m
+NAME                          READY   STATUS    RESTARTS   AGE     IP               NODE                             NOMINATED NODE   READINESS GATES
+envios-svc-747948bc9f-6m8vd   2/2     Running   0          23m     192.168.15.234   ip-192-168-14-198.ec2.internal   <none>           <none>
+envios-svc-747948bc9f-sfk2x   2/2     Running   0          2m29s   192.168.2.239    ip-192-168-14-198.ec2.internal   <none>           <none>
+envios-svc-747948bc9f-tw4rh   2/2     Running   0          22m     192.168.54.220   ip-192-168-48-44.ec2.internal    <none>           <none>
+envios-svc-747948bc9f-z6lvn   2/2     Running   0          2m29s   192.168.51.182   ip-192-168-48-44.ec2.internal    <none>           <none>
+Events:
+  Type     Reason                            Age                 From                       Message
+  ----     ------                            ----                ----                       -------
+  Warning  FailedGetContainerResourceMetric  39m (x8 over 41m)   horizontal-pod-autoscaler  failed to get memory utilization: unable to get metrics for resource memory: no metrics returned from resource metrics API
+  Warning  FailedComputeMetricsReplicas      39m (x8 over 41m)   horizontal-pod-autoscaler  invalid metrics (2 invalid out of 2), first error is: failed to get envios-svc container metric value: failed to get cpu utilization: unable to get metrics for resource cpu: no metrics returned from resource metrics API
+  Warning  FailedGetContainerResourceMetric  26m (x61 over 41m)  horizontal-pod-autoscaler  failed to get cpu utilization: unable to get metrics for resource cpu: no metrics returned from resource metrics API
+  Normal   SuccessfulRescale                 2m30s               horizontal-pod-autoscaler  New size: 4; reason: cpu container resource utilization (percentage of request) above target
+LogiFast-Envios $ 

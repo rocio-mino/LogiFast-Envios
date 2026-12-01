@@ -1,0 +1,22 @@
+~ $ kubectl get pods -n logifast
+NAME                          READY   STATUS    RESTARTS   AGE
+envios-svc-747948bc9f-6m8vd   2/2     Running   0          20m
+envios-svc-747948bc9f-tw4rh   2/2     Running   0          19m
+postgres-d44748d87-qx588      2/2     Running   0          20m
+~ $ kubectl get gateway,virtualservice,destinationrule,peerauthentication,authorizationpolicy -n logifast
+NAME                                           AGE
+gateway.networking.istio.io/logifast-gateway   38m
+
+NAME                                            GATEWAYS               HOSTS   AGE
+virtualservice.networking.istio.io/envios-svc   ["logifast-gateway"]   ["*"]   38m
+
+NAME                                             HOST                                    AGE
+destinationrule.networking.istio.io/envios-svc   envios-svc.logifast.svc.cluster.local   38m
+
+NAME                                                       MODE     AGE
+peerauthentication.security.istio.io/default               STRICT   38m
+peerauthentication.security.istio.io/envios-svc-metricas   STRICT   38m
+
+NAME                                               ACTION   AGE
+authorizationpolicy.security.istio.io/envios-svc   ALLOW    38m
+authorizationpolicy.security.istio.io/postgres     ALLOW    38m
