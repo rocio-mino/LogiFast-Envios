@@ -11,6 +11,17 @@
 #    "envios-build-info" (generado por el pipeline) inyecta commit y versión,
 #    visibles en /actuator/info y como anotaciones del Deployment.
 # =============================================================================
+# Identidad propia del microservicio: Istio la usa para el mTLS y para que
+# PostgreSQL solo acepte conexiones de envios-svc (AuthorizationPolicy).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: envios-svc
+  labels:
+    app.kubernetes.io/name: envios-svc
+    app.kubernetes.io/part-of: logifast-envios
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,7 +47,15 @@ spec:
         app.kubernetes.io/name: envios-svc
         app.kubernetes.io/component: api
         app.kubernetes.io/part-of: logifast-envios
+      annotations:
+        # Sidecar Istio: arranca antes que la app y con recursos acotados
+        proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
+        sidecar.istio.io/proxyCPU: 50m
+        sidecar.istio.io/proxyMemory: 64Mi
+        sidecar.istio.io/proxyCPULimit: 500m
+        sidecar.istio.io/proxyMemoryLimit: 256Mi
     spec:
+      serviceAccountName: envios-svc
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:
@@ -164,9 +183,11 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+      appProtocol: http      # Istio aplica políticas y métricas L7 (HTTP)
     - name: management
       port: 8081
       targetPort: management
+      appProtocol: http
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -182,13 +203,36 @@ spec:
     name: envios-svc
   minReplicas: 2
   maxReplicas: 4
+  # ContainerResource mide solo el contenedor de la aplicación: el consumo del
+  # sidecar de Istio no distorsiona la decisión de escalar.
   metrics:
-    - type: Resource
-      resource:
+    - type: ContainerResource
+      containerResource:
         name: cpu
+        container: envios-svc
         target:
           type: Utilization
           averageUtilization: 70
+    - type: ContainerResource
+      containerResource:
+        name: memory
+        container: envios-svc
+        target:
+          type: Utilization
+          averageUtilization: 85
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0     # reacciona de inmediato a una alza de carga
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 30
+    scaleDown:
+      stabilizationWindowSeconds: 180   # evita subir y bajar réplicas en ciclos cortos
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

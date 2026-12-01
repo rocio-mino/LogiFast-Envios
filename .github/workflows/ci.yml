@@ -54,15 +54,16 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v5
 
-      - name: Configurar Java 21
-        uses: actions/setup-java@v5
-        with:
-          java-version: "21"
-          distribution: "temurin"
-          cache: maven
+      - name: Verificar disponibilidad de Docker
+        run: docker version
 
-      - name: Ejecutar pruebas y verificar cobertura
-        run: mvn verify
+      - name: Ejecutar pruebas y verificar cobertura dentro de un contenedor Maven
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            maven:3.9-eclipse-temurin-21 \
+            mvn -B verify
 
       - name: Publicar reportes de pruebas y cobertura
         if: ${{ !cancelled() }}
@@ -322,8 +323,10 @@ jobs:
   # Construcción única de la imagen, etiquetada con el SHA del commit.
   # ---------------------------------------------------------------------------
   image:
-    name: Imagen Docker (build + escaneo)
-    needs: build-and-test
+    name: Imagen Docker (build + escaneo + publicación)
+    # La imagen solo se genera/publica después de pruebas, seguridad, Quality Gate
+    # y auditoría. Los PR validan la imagen; los push a develop/main pueden publicarla.
+    needs: [build-and-test, security, sonarcloud, compliance-audit]
     runs-on: ubuntu-latest
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -396,6 +399,42 @@ jobs:
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
+      # La publicación en Docker Hub solo ocurre en push a develop/main,
+      # después de que todas las verificaciones previas y el escaneo de la imagen pasaron.
+      # En Pull Requests no se publican imágenes ni se exponen credenciales.
+      - name: Verificar credenciales de Docker Hub
+        if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "${DOCKERHUB_USERNAME}" ] || [ -z "${DOCKERHUB_TOKEN}" ]; then
+            echo "::error title=Faltan credenciales Docker Hub::Configura los secretos DOCKERHUB_USERNAME y DOCKERHUB_TOKEN."
+            exit 1
+          fi
+
+      - name: Iniciar sesión en Docker Hub
+        if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publicar imagen en Docker Hub (solo después de superar controles)
+        if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          repository="${DOCKERHUB_USERNAME}/logifast-envios"
+          docker tag "${IMAGE_NAME}:${TAG}" "${repository}:${TAG}"
+          docker tag "${IMAGE_NAME}:${TAG}" "${repository}:${VERSION}-${TAG}"
+          docker push "${repository}:${TAG}"
+          docker push "${repository}:${VERSION}-${TAG}"
+          echo "Imagen publicada: ${repository}:${TAG}"
+          echo "Imagen publicada: ${repository}:${VERSION}-${TAG}"
+
       - name: Exportar imagen para el job de deploy
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -419,16 +458,18 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------------------
-  # EP3 IE2 — Validación del despliegue Kubernetes en un clúster efímero (kind).
-  # Aplica los mismos manifiestos que EKS con la imagen recién construida:
-  # Pod Security "restricted", probes, réplicas, métricas en Prometheus y logs
-  # en Loki. Si falla, no hay despliegue en la nube.
+  # EP3 IE2 / EFT IE10 · IE13 — PRE-PRODUCCIÓN en un clúster efímero (kind).
+  # Instala Istio y aplica los mismos manifiestos que producción (EKS) con la
+  # imagen recién construida: Pod Security "restricted", malla con mTLS STRICT,
+  # probes, réplicas, métricas en Prometheus y logs en Loki. Después corre las
+  # PRUEBAS DE ACEPTACIÓN por el gateway de Istio. Si algo falla, no hay
+  # despliegue en producción.
   # ---------------------------------------------------------------------------
   k8s-validate:
     name: Kubernetes (validación en kind)
     needs: [build-and-test, image]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       IMAGE_TAG: ${{ needs.image.outputs.tag }}
       EVIDENCE_DIR: evidencias-k8s
@@ -475,6 +516,17 @@ jobs:
           EXPECTED_COMMIT="${GITHUB_SHA}" DEPLOY_ENVIRONMENT=kind \
             bash scripts/verify-k8s.sh 2>&1 | tee "${EVIDENCE_DIR}/02-verificacion-k8s.log"
 
+      # EFT IE13: criterios de aceptación (negocio, rendimiento y seguridad) contra
+      # el servicio desplegado, entrando por el istio-ingressgateway como un cliente.
+      - name: Pruebas de aceptación en pre-producción (bloqueantes)
+        run: |
+          kubectl -n istio-system port-forward svc/istio-ingressgateway 18888:80 >/dev/null 2>&1 &
+          pf=$!
+          trap 'kill ${pf} 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:18888/api/envios && break; sleep 1; done
+          BASE_URL=http://127.0.0.1:18888 ENVIRONMENT=pre-produccion \
+            REPORT_DIR="${EVIDENCE_DIR}/aceptacion" bash scripts/acceptance-tests.sh
+
       - name: Estado del clúster (evidencia)
         if: ${{ !cancelled() }}
         run: |
@@ -483,6 +535,9 @@ jobs:
           kubectl get all -n observability -o wide > "${EVIDENCE_DIR}/04-recursos-observability.txt" 2>&1 || true
           kubectl describe deployment envios-svc -n logifast > "${EVIDENCE_DIR}/05-describe-envios.txt" 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > "${EVIDENCE_DIR}/06-eventos.txt" 2>&1 || true
+          kubectl get pods -n istio-system -o wide > "${EVIDENCE_DIR}/07-istio-system.txt" 2>&1 || true
+          kubectl get gateway,virtualservice,destinationrule,peerauthentication,authorizationpolicy -n logifast -o yaml \
+            > "${EVIDENCE_DIR}/08-istio-config.yaml" 2>&1 || true
 
       - name: Subir evidencias de Kubernetes
         if: ${{ !cancelled() }}
@@ -624,21 +679,23 @@ jobs:
         run: docker compose down --volumes --remove-orphans
 
   # ---------------------------------------------------------------------------
-  # EP3 IE2 — Despliegue en la nube: Amazon EKS (AWS Academy Learner Lab).
-  # Solo en push a develop/main (o ejecución manual), después de que TODOS los
-  # controles y el entorno simulado terminaron OK. Se activa con la variable de
-  # repositorio CLOUD_DEPLOY_ENABLED=true mientras el clúster existe; las
-  # credenciales temporales del lab van en secretos (nunca en Git).
-  # Procedimiento: docs/EP3/06_Despliegue_Kubernetes.md
+  # EP3 IE2 / EFT IE9 · IE10 · IE12 · IE13 — PRODUCCIÓN: Amazon EKS (AWS Academy).
+  # Solo desde main (push o ejecución manual), después de que TODOS los controles,
+  # el entorno simulado y la pre-producción con pruebas de aceptación terminaron OK.
+  # El environment "production" exige la APROBACIÓN de un revisor antes de que el
+  # job empiece (GitHub → Settings → Environments). Se activa con la variable
+  # CLOUD_DEPLOY_ENABLED=true mientras el clúster existe; las credenciales
+  # temporales del lab van en secretos (nunca en Git).
+  # Procedimiento: docs/EFT/01_Kubernetes_Istio.md y docs/EFT/03_Aceptacion_y_Aprobaciones.md
   # ---------------------------------------------------------------------------
   deploy-eks:
     name: Deploy cloud (AWS EKS)
     needs: [build-and-test, security, sonarcloud, compliance-audit, image, k8s-validate, deploy]
-    if: ${{ github.event_name != 'pull_request' && vars.CLOUD_DEPLOY_ENABLED == 'true' }}
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.CLOUD_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment:
-      name: aws-eks
+      name: production
       url: ${{ steps.verify.outputs.public_url }}
     concurrency:
       group: deploy-eks
@@ -741,8 +798,31 @@ jobs:
       - name: Verificación post-deploy en EKS (interna y por el balanceador público)
         id: verify
         run: |
-          EXPECTED_COMMIT="${GITHUB_SHA}" PUBLIC_SERVICE=envios-svc-public DEPLOY_ENVIRONMENT=eks \
+          EXPECTED_COMMIT="${GITHUB_SHA}" PUBLIC_SERVICE=istio-system/istio-ingressgateway DEPLOY_ENVIRONMENT=eks \
             bash scripts/verify-k8s.sh 2>&1 | tee "${EVIDENCE_DIR}/02-verificacion-eks.log"
+
+      - name: Pruebas de aceptación en producción (smoke por el NLB público)
+        env:
+          PUBLIC_URL: ${{ steps.verify.outputs.public_url }}
+        run: |
+          BASE_URL="${PUBLIC_URL}" ENVIRONMENT=produccion P95_MAX_MS=1500 \
+            REPORT_DIR="${EVIDENCE_DIR}/aceptacion" bash scripts/acceptance-tests.sh
+
+      # EFT IE12: CloudWatch complementa Prometheus/Grafana (que viven dentro del
+      # clúster) con métricas y logs persistentes en AWS, dashboard y alarmas.
+      - name: CloudWatch - dashboard, alarmas y métricas del despliegue
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.image_repo }}:${{ needs.image.outputs.tag }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          PUBLIC_URL: ${{ steps.verify.outputs.public_url }}
+        run: |
+          bash scripts/cloudwatch.sh setup | tee "${EVIDENCE_DIR}/08-cloudwatch-setup.log"
+          GIT_COMMIT="${GITHUB_SHA}" PIPELINE_RUN="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            JACOCO_CSV=target/site/jacoco/jacoco.csv ACCEPTANCE_JUNIT="${EVIDENCE_DIR}/aceptacion/acceptance-junit.xml" \
+            bash scripts/cloudwatch.sh publish | tee "${EVIDENCE_DIR}/09-cloudwatch-publish.log"
+
+      - name: CloudWatch - verificar que los datos llegaron
+        run: bash scripts/cloudwatch.sh verify 2>&1 | tee "${EVIDENCE_DIR}/10-cloudwatch-verify.log"
 
       - name: Registro de trazabilidad y estado del clúster
         if: ${{ !cancelled() }}
@@ -768,6 +848,8 @@ jobs:
           kubectl get all -n observability -o wide > "${EVIDENCE_DIR}/05-recursos-observability.txt" 2>&1 || true
           kubectl top pods -A > "${EVIDENCE_DIR}/06-top-pods.txt" 2>&1 || true
           kubectl -n logifast rollout history deployment/envios-svc > "${EVIDENCE_DIR}/07-rollout-history.txt" 2>&1 || true
+          kubectl -n istio-system get pods,svc -o wide > "${EVIDENCE_DIR}/11-istio-system.txt" 2>&1 || true
+          kubectl -n amazon-cloudwatch get pods -o wide > "${EVIDENCE_DIR}/12-cloudwatch-agentes.txt" 2>&1 || true
           {
             echo "## Despliegue en AWS EKS"
             echo ""
@@ -778,7 +860,8 @@ jobs:
             echo "| Commit | \`${GITHUB_SHA}\` |"
             echo "| Imagen (ECR) | \`${IMAGE_REPO}:${IMAGE_TAG}\` |"
             echo "| Digest | \`${DIGEST}\` |"
-            echo "| URL pública | ${PUBLIC_URL:-n/a} |"
+            echo "| URL pública (istio-ingressgateway) | ${PUBLIC_URL:-n/a} |"
+            echo "| Dashboard CloudWatch | https://${AWS_REGION}.console.aws.amazon.com/cloudwatch/home?region=${AWS_REGION}#dashboards/dashboard/LogiFast-Envios |"
             echo ""
             echo "Evidencias en el artefacto **evidencia-eks-${IMAGE_TAG}**. Grafana: \`kubectl -n observability port-forward svc/grafana 3000:3000\`."
           } >> "${GITHUB_STEP_SUMMARY}"

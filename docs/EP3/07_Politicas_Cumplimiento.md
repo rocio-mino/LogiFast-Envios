@@ -57,7 +57,7 @@ El pipeline usa `-Dsonar.qualitygate.wait=true`: si el gate queda en `ERROR`, Ma
 Reglas definidas en `scripts/configure-branch-protection.sh`:
 
 - Pull Request obligatorio, con 1 aprobación. Las aprobaciones se anulan si llegan commits nuevos.
-- Checks obligatorios: `build-and-test`, `Seguridad (Snyk)`, `SonarCloud (Quality Gate)`, `Auditoría de cumplimiento`, `Imagen Docker (build + escaneo)`, `Kubernetes (validación en kind)`, `Deploy (entorno simulado)`.
+- Checks obligatorios: `build-and-test`, `Seguridad (Snyk)`, `SonarCloud (Quality Gate)`, `Auditoría de cumplimiento`, `Imagen Docker (build + escaneo + publicación)`, `Kubernetes (validación en kind)`, `Deploy (entorno simulado)`.
 - La rama debe estar al día con la base (*strict*).
 - Conversaciones resueltas antes del merge.
 - Sin force-push ni borrado de la rama.

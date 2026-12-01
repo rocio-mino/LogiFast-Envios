@@ -50,6 +50,8 @@ POLICIES = {
     "CMP-06": "Controles bloqueantes en el pipeline",
     "CMP-07": "Excepciones de seguridad con caducidad",
     "CMP-08": "Trazabilidad commit → imagen → despliegue",
+    "CMP-09": "Malla de servicios Istio con mTLS y autorización (zero trust)",
+    "CMP-10": "Producción controlada: aceptación, aprobación y monitoreo",
 }
 
 
@@ -240,6 +242,50 @@ def audit_pipeline(a: Audit) -> None:
             "el despliegue Kubernetes registra commit, imagen y ejecución en el Deployment")
 
 
+# ----------------------------------------------------------------------------- CMP-09
+def audit_mesh(a: Audit) -> None:
+    docs = [d for _, d in k8s_manifests()]
+    by_kind = lambda k: [d for d in docs if d["kind"] == k]
+    ns = next((d for d in by_kind("Namespace") if d["metadata"]["name"] == "logifast"), {})
+    a.check("CMP-09", ns.get("metadata", {}).get("labels", {}).get("istio-injection") == "enabled",
+            "namespace logifast con inyección automática del sidecar Istio")
+    default_pa = [d for d in by_kind("PeerAuthentication")
+                  if d["metadata"]["name"] == "default" and not d.get("spec", {}).get("selector")]
+    a.check("CMP-09", bool(default_pa) and default_pa[0]["spec"]["mtls"]["mode"] == "STRICT",
+            "PeerAuthentication del namespace en modo STRICT (mTLS obligatorio)")
+    permissive = [port for d in by_kind("PeerAuthentication")
+                  for port, cfg in (d.get("spec", {}).get("portLevelMtls") or {}).items() if cfg.get("mode") != "STRICT"]
+    a.check("CMP-09", set(map(str, permissive)) <= {"8081"},
+            f"excepciones de mTLS solo en el puerto de métricas 8081 ({sorted(set(map(str, permissive))) or 'ninguna'})")
+    for app in ("envios-svc", "postgres"):
+        pols = [d for d in by_kind("AuthorizationPolicy")
+                if d["spec"].get("selector", {}).get("matchLabels", {}).get("app.kubernetes.io/name") == app]
+        ok = bool(pols) and all(p["spec"].get("action", "ALLOW") == "ALLOW" for p in pols) and any(
+            src.get("source", {}).get("principals") for p in pols for r in p["spec"].get("rules", []) for src in r.get("from", []))
+        a.check("CMP-09", ok, f"AuthorizationPolicy de {app}: solo identidades autorizadas (principals)")
+    routes = [m.get("uri", {}) for d in by_kind("VirtualService") for h in d["spec"].get("http", [])
+              for m in h.get("match", [])]
+    a.check("CMP-09", bool(routes) and all(r.get("prefix", "").startswith("/api") for r in routes),
+            "el gateway solo publica rutas /api (Actuator y H2 quedan internos)")
+
+
+# ----------------------------------------------------------------------------- CMP-10
+def audit_production(a: Audit) -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")).get("jobs", {})
+    eks = jobs.get("deploy-eks", {})
+    env = eks.get("environment", {})
+    env_name = env.get("name") if isinstance(env, dict) else env
+    a.check("CMP-10", env_name == "production",
+            "deploy-eks usa el environment 'production' (revisores obligatorios en GitHub)")
+    a.check("CMP-10", "refs/heads/main" in str(eks.get("if", "")), "producción solo se despliega desde main")
+    run_text = lambda job: " ".join(str(st.get("run", "")) for st in jobs.get(job, {}).get("steps", []))
+    a.check("CMP-10", "acceptance-tests.sh" in run_text("k8s-validate"),
+            "pruebas de aceptación en pre-producción, requeridas por deploy-eks")
+    a.check("CMP-10", "acceptance-tests.sh" in run_text("deploy-eks"), "pruebas de aceptación (smoke) en producción")
+    a.check("CMP-10", "cloudwatch.sh verify" in run_text("deploy-eks"),
+            "el despliegue publica y verifica métricas en AWS CloudWatch")
+
+
 # ----------------------------------------------------------------------------- CMP-07
 def audit_exceptions(a: Audit) -> None:
     snyk = ROOT / ".snyk"
@@ -265,7 +311,8 @@ def main() -> int:
     args = parser.parse_args()
 
     a = Audit()
-    for fn in (audit_secrets, audit_dockerfile, audit_kubernetes, audit_pipeline, audit_exceptions):
+    for fn in (audit_secrets, audit_dockerfile, audit_kubernetes, audit_pipeline, audit_mesh, audit_production,
+               audit_exceptions):
         try:
             fn(a)
         except Exception as exc:  # un error al leer cuenta como incumplimiento, nunca se ignora
