@@ -49,8 +49,12 @@ case "${ACTION}" in
 
     echo "==> CloudWatch Container Insights (add-on amazon-cloudwatch-observability)"
     # Usa el rol de los nodos (LabRole) para publicar métricas y logs en CloudWatch.
+    # Application Signals queda sin auto-monitoreo: inyecta un init container de
+    # OpenTelemetry sin securityContext endurecido y Pod Security "restricted" rechaza
+    # los pods (visto en el despliegue del 01-12). Las métricas y logs no se ven afectados.
+    cw_config='{"manager":{"applicationSignals":{"autoMonitor":{"monitorAllServices":false}}}}'
     if aws eks create-addon --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability \
-         --resolve-conflicts OVERWRITE >/dev/null 2>&1 \
+         --resolve-conflicts OVERWRITE --configuration-values "${cw_config}" >/dev/null 2>&1 \
        || aws eks describe-addon --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability >/dev/null 2>&1; then
       aws eks wait addon-active --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability \
         && echo "    add-on activo" || echo "    AVISO: el add-on no quedó activo; revisar en la consola de EKS"

@@ -10,6 +10,12 @@ Requisito explícito de la EFT: usar AWS CloudWatch para analizar métricas. Se 
 
 Los agentes publican con el rol de los nodos (`LabRole`).
 
+**Hallazgo del despliegue del 01-12:** el add-on trae activado por defecto el auto-monitoreo de *Application Signals*. Este inyecta en todos los pods un init container de OpenTelemetry (`opentelemetry-auto-instrumentation-java`) sin `allowPrivilegeEscalation: false` ni `drop: [ALL]`. Pod Security `restricted` rechazó los pods de `envios-svc` y `postgres`, y el rollout no terminó: el control de seguridad funcionó, incluso frente a un componente de AWS.
+- **Corrección en el clúster:** `aws eks update-addon ... --configuration-values '{"manager":{"applicationSignals":{"autoMonitor":{"monitorAllServices":false}}}}'`.
+- **Corrección en el código:** la misma configuración en `scripts/eks-cluster.sh create`, más la anotación `instrumentation.opentelemetry.io/inject-java: "false"` en los pods.
+
+Las métricas de Container Insights y los logs no dependen de esa función.
+
 ## 2. Métricas y registro del pipeline (CI/CD)
 
 El job `Deploy cloud (AWS EKS)` ejecuta `scripts/cloudwatch.sh`:

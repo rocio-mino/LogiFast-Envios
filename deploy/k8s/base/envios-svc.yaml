@@ -54,6 +54,9 @@ spec:
         sidecar.istio.io/proxyMemory: 64Mi
         sidecar.istio.io/proxyCPULimit: 500m
         sidecar.istio.io/proxyMemoryLimit: 256Mi
+        # Sin inyección automática de OpenTelemetry (Application Signals de CloudWatch):
+        # su init container no cumple Pod Security "restricted"
+        instrumentation.opentelemetry.io/inject-java: "false"
     spec:
       serviceAccountName: envios-svc
       automountServiceAccountToken: false
