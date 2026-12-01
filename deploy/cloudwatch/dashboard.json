@@ -1,0 +1,98 @@
+{
+  "start": "-PT3H",
+  "periodOverride": "inherit",
+  "widgets": [
+    {
+      "type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+      "properties": {
+        "markdown": "## LogiFast-Envios · clúster `${CLUSTER}` (${REGION})\nMétricas de infraestructura de **Container Insights** (nodos y pods), métricas del **pipeline CI/CD** (namespace `LogiFast/CICD`) y logs de la aplicación y de Istio. Complementa a Prometheus/Grafana: CloudWatch conserva los datos fuera del clúster y genera alarmas aunque el clúster falle."
+      }
+    },
+    {
+      "type": "metric", "x": 0, "y": 2, "width": 8, "height": 6,
+      "properties": {
+        "title": "CPU por pod de envios-svc (%)", "region": "${REGION}", "view": "timeSeries", "stat": "Average", "period": 60,
+        "metrics": [
+          ["ContainerInsights", "pod_cpu_utilization", "ClusterName", "${CLUSTER}", "Namespace", "logifast", "PodName", "envios-svc"],
+          ["ContainerInsights", "pod_cpu_utilization", "ClusterName", "${CLUSTER}", "Namespace", "logifast", "PodName", "postgres"]
+        ]
+      }
+    },
+    {
+      "type": "metric", "x": 8, "y": 2, "width": 8, "height": 6,
+      "properties": {
+        "title": "Memoria por pod (%)", "region": "${REGION}", "view": "timeSeries", "stat": "Average", "period": 60,
+        "metrics": [
+          ["ContainerInsights", "pod_memory_utilization", "ClusterName", "${CLUSTER}", "Namespace", "logifast", "PodName", "envios-svc"],
+          ["ContainerInsights", "pod_memory_utilization", "ClusterName", "${CLUSTER}", "Namespace", "logifast", "PodName", "postgres"]
+        ]
+      }
+    },
+    {
+      "type": "metric", "x": 16, "y": 2, "width": 8, "height": 6,
+      "properties": {
+        "title": "Pods en ejecución y reinicios", "region": "${REGION}", "view": "timeSeries", "period": 60,
+        "metrics": [
+          ["ContainerInsights", "namespace_number_of_running_pods", "ClusterName", "${CLUSTER}", "Namespace", "logifast", {"stat": "Average", "label": "pods en logifast"}],
+          ["ContainerInsights", "pod_number_of_container_restarts", "ClusterName", "${CLUSTER}", "Namespace", "logifast", "PodName", "envios-svc", {"stat": "Maximum", "label": "reinicios envios-svc"}]
+        ]
+      }
+    },
+    {
+      "type": "metric", "x": 0, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Nodos del clúster: CPU y memoria (%)", "region": "${REGION}", "view": "timeSeries", "stat": "Average", "period": 60,
+        "metrics": [
+          ["ContainerInsights", "node_cpu_utilization", "ClusterName", "${CLUSTER}", {"label": "CPU nodos"}],
+          ["ContainerInsights", "node_memory_utilization", "ClusterName", "${CLUSTER}", {"label": "memoria nodos"}]
+        ]
+      }
+    },
+    {
+      "type": "metric", "x": 8, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Pipeline: duración del despliegue (s) y cobertura (%)", "region": "${REGION}", "view": "singleValue", "stat": "Maximum", "period": 86400,
+        "metrics": [
+          ["LogiFast/CICD", "DeployDurationSeconds", "Service", "envios-svc", "Environment", "produccion"],
+          ["LogiFast/CICD", "TestCoveragePercent", "Service", "envios-svc", "Environment", "produccion"]
+        ]
+      }
+    },
+    {
+      "type": "metric", "x": 16, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Pipeline: despliegues y pruebas de aceptación", "region": "${REGION}", "view": "timeSeries", "stat": "Sum", "period": 300,
+        "metrics": [
+          ["LogiFast/CICD", "DeploymentSucceeded", "Service", "envios-svc", "Environment", "produccion", {"label": "despliegues exitosos"}],
+          ["LogiFast/CICD", "AcceptanceTestsPassed", "Service", "envios-svc", "Environment", "produccion", {"label": "criterios aprobados"}],
+          ["LogiFast/CICD", "AcceptanceTestsFailed", "Service", "envios-svc", "Environment", "produccion", {"label": "criterios fallidos"}]
+        ]
+      }
+    },
+    {
+      "type": "alarm", "x": 0, "y": 14, "width": 24, "height": 3,
+      "properties": {
+        "title": "Alarmas",
+        "alarms": [
+          "arn:aws:cloudwatch:${REGION}:${ACCOUNT}:alarm:logifast-envios-reinicios-pods",
+          "arn:aws:cloudwatch:${REGION}:${ACCOUNT}:alarm:logifast-envios-aceptacion-fallida",
+          "arn:aws:cloudwatch:${REGION}:${ACCOUNT}:alarm:logifast-envios-cpu-alta"
+        ]
+      }
+    },
+    {
+      "type": "log", "x": 0, "y": 17, "width": 24, "height": 7,
+      "properties": {
+        "title": "Logs de la aplicación (namespace logifast)", "region": "${REGION}", "view": "table",
+        "query": "SOURCE '/aws/containerinsights/${CLUSTER}/application' | fields @timestamp, kubernetes.pod_name, kubernetes.container_name, log\n| filter kubernetes.namespace_name = \"logifast\"\n| sort @timestamp desc\n| limit 50"
+      }
+    },
+    {
+      "type": "log", "x": 0, "y": 24, "width": 24, "height": 6,
+      "properties": {
+        "title": "Registro de despliegues del pipeline (trazabilidad)", "region": "${REGION}", "view": "table",
+        "query": "SOURCE '/logifast/cicd/despliegues' | fields @timestamp, commit, imagen, digest, resultado, ejecucion\n| sort @timestamp desc\n| limit 20"
+      }
+    }
+  ]
+}

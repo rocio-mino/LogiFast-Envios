@@ -4,7 +4,7 @@
 # Pensado para AWS CloudShell o una terminal con AWS CLI + eksctl + kubectl
 # y las credenciales del Learner Lab cargadas.
 #
-#   ./scripts/eks-cluster.sh create   # ~15-20 min
+#   ./scripts/eks-cluster.sh create   # ~20-25 min (clúster + Container Insights)
 #   ./scripts/eks-cluster.sh status
 #   ./scripts/eks-cluster.sh delete   # borra balanceador, clúster y repositorio ECR
 #
@@ -46,6 +46,18 @@ case "${ACTION}" in
     eksctl create cluster -f "${cfg}"
     aws eks update-kubeconfig --name "${EKS_CLUSTER_NAME}" --region "${AWS_REGION}"
     kubectl get nodes -o wide
+
+    echo "==> CloudWatch Container Insights (add-on amazon-cloudwatch-observability)"
+    # Usa el rol de los nodos (LabRole) para publicar métricas y logs en CloudWatch.
+    if aws eks create-addon --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability \
+         --resolve-conflicts OVERWRITE >/dev/null 2>&1 \
+       || aws eks describe-addon --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability >/dev/null 2>&1; then
+      aws eks wait addon-active --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability \
+        && echo "    add-on activo" || echo "    AVISO: el add-on no quedó activo; revisar en la consola de EKS"
+      kubectl -n amazon-cloudwatch get pods -o wide || true
+    else
+      echo "    AVISO: no se pudo instalar el add-on (permisos del Learner Lab). El pipeline igual publica sus métricas."
+    fi
     echo
     echo "Clúster listo. Siguiente paso: configurar secretos/variables en GitHub"
     echo "y ejecutar el workflow (docs/EP3/06_Despliegue_Kubernetes.md)."
@@ -62,11 +74,17 @@ case "${ACTION}" in
   delete)
     if aws eks describe-cluster --name "${EKS_CLUSTER_NAME}" >/dev/null 2>&1; then
       aws eks update-kubeconfig --name "${EKS_CLUSTER_NAME}" --region "${AWS_REGION}" >/dev/null
-      echo "==> 1. Eliminando namespaces (libera el Network Load Balancer creado por el Service)"
-      kubectl delete namespace logifast observability --ignore-not-found --wait=true --timeout=10m || true
+      echo "==> 1. Eliminando namespaces (libera el Network Load Balancer del gateway de Istio)"
+      kubectl delete namespace logifast observability istio-system --ignore-not-found --wait=true --timeout=10m || true
+      aws eks delete-addon --cluster-name "${EKS_CLUSTER_NAME}" --addon-name amazon-cloudwatch-observability >/dev/null 2>&1 || true
       echo "==> 2. Eliminando el clúster y su VPC (CloudFormation)"
       cfg="$(render_config)"
-      eksctl delete cluster -f "${cfg}" --wait --disable-nodegroup-eviction
+      if ! eksctl delete cluster -f "${cfg}" --wait --disable-nodegroup-eviction; then
+        # Visto el 24-11: EKS puede quedar "UPDATING" tras borrar los nodos (error 409).
+        echo "    Reintento: esperando que el clúster vuelva a ACTIVE..."
+        aws eks wait cluster-active --name "${EKS_CLUSTER_NAME}" 2>/dev/null || sleep 120
+        eksctl delete cluster -f "${cfg}" --wait --disable-nodegroup-eviction
+      fi
     else
       echo "El clúster ${EKS_CLUSTER_NAME} no existe."
     fi
@@ -74,6 +92,8 @@ case "${ACTION}" in
       echo "==> 3. Eliminando el repositorio ECR ${ECR_REPOSITORY}"
       aws ecr delete-repository --repository-name "${ECR_REPOSITORY}" --force >/dev/null 2>&1 || true
     fi
+    echo "==> 4. Eliminando dashboard, alarmas y grupos de logs de CloudWatch"
+    bash scripts/cloudwatch.sh delete || true
     echo "==> Verificación de recursos remanentes"
     aws eks list-clusters --output table
     aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output table || true
