@@ -110,7 +110,8 @@ spec:
     mode: STRICT
   portLevelMtls:
     # Prometheus (namespace observability, fuera de la malla) lee /actuator/prometheus
-    8081:
+    # Clave entre comillas: kustomize solo acepta claves de texto en los mapas.
+    "8081":
       mode: PERMISSIVE
 ---
 apiVersion: security.istio.io/v1
