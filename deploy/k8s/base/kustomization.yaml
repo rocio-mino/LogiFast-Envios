@@ -8,6 +8,7 @@ resources:
   - namespace.yaml
   - postgres.yaml
   - envios-svc.yaml
+  - istio.yaml
 
 # Valores por defecto; el pipeline los reemplaza (behavior: merge) con el SHA
 # del commit y la URL de la ejecución de GitHub Actions.

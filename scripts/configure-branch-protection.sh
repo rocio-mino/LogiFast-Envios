@@ -26,7 +26,7 @@ REQUIRED_CHECKS=(
   "Seguridad (Snyk)"
   "SonarCloud (Quality Gate)"
   "Auditoría de cumplimiento"
-  "Imagen Docker (build + escaneo)"
+  "Imagen Docker (build + escaneo + publicación)"
   "Kubernetes (validación en kind)"
   "Deploy (entorno simulado)"
 )
