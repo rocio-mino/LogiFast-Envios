@@ -1,0 +1,60 @@
+# =============================================================================
+# Istio para LogiFast-Envios (EFT · IE10 / IE12).
+# Lo instala scripts/install-istio.sh con istioctl, igual en kind (pre-producción)
+# y en AWS EKS (producción simulada).
+#
+#  - Istio CNI: el plugin configura la red del pod en el nodo, así el sidecar no
+#    necesita un init container con NET_ADMIN/NET_RAW y los namespaces pueden
+#    seguir con Pod Security "restricted".
+#  - Access logs en JSON por stdout: los recoge Alloy (Loki) y, en EKS, Fluent Bit
+#    de Container Insights (CloudWatch Logs).
+#  - holdApplicationUntilProxyStarts: la aplicación no arranca antes que su proxy
+#    (evita fallos de conexión a PostgreSQL al iniciar).
+#  - Requests reducidos para caber en 2 nodos t3.medium del Learner Lab.
+# =============================================================================
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: logifast
+  namespace: istio-system
+spec:
+  profile: default
+  meshConfig:
+    accessLogFile: /dev/stdout
+    accessLogEncoding: JSON
+    defaultConfig:
+      holdApplicationUntilProxyStarts: true
+  components:
+    cni:
+      enabled: true
+    pilot:
+      k8s:
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+    ingressGateways:
+      - name: istio-ingressgateway
+        enabled: true
+        k8s:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+  values:
+    global:
+      proxy:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+    gateways:
+      istio-ingressgateway:
+        # En EKS: Network Load Balancer público (único punto de entrada al API).
+        # En kind el script lo cambia a NodePort.
+        type: LoadBalancer
+        serviceAnnotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: nlb

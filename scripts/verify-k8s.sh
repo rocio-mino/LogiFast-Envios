@@ -6,7 +6,8 @@
 #   EXPECTED_COMMIT=<sha> IMAGE_TAG=<sha7> ./scripts/verify-k8s.sh
 #
 # Variables opcionales:
-#   PUBLIC_SERVICE   Service LoadBalancer a probar desde Internet (EKS: envios-svc-public)
+#   PUBLIC_SERVICE   Service LoadBalancer a probar desde Internet, como namespace/nombre
+#                    (EKS: istio-system/istio-ingressgateway)
 #   DEPLOY_DURATION_SECONDS / JACOCO_CSV  métricas CI a publicar en el Pushgateway del clúster
 #   DEPLOY_ENVIRONMENT  etiqueta de entorno de la métrica (kind | eks)
 #   EVIDENCE_DIR     carpeta donde guardar evidencias (por defecto evidencias-k8s)
@@ -48,13 +49,16 @@ port_forward "${APP_NS}" svc/envios-svc 18081:8081
 port_forward "${OBS_NS}" svc/prometheus 19090:9090
 port_forward "${OBS_NS}" svc/pushgateway 19091:9091
 port_forward "${OBS_NS}" svc/loki 13100:3100
+port_forward istio-system svc/istio-ingressgateway 18888:80
 API=http://127.0.0.1:18080
 MGMT=http://127.0.0.1:18081
+GATEWAY=http://127.0.0.1:18888
 wait_http "${API}/api/envios"
 wait_http "${MGMT}/actuator/health"
 wait_http "http://127.0.0.1:19090/-/ready"
 wait_http "http://127.0.0.1:19091/-/ready"
 wait_http "http://127.0.0.1:13100/ready"
+wait_http "${GATEWAY}/api/envios"
 
 echo "==> 1. Health, liveness y readiness (puerto interno de administración)"
 for path in health health/liveness health/readiness; do
@@ -72,10 +76,10 @@ if [[ -n "${EXPECTED_COMMIT}" ]]; then
   ok "el pod corre el commit ${EXPECTED_COMMIT}"
 fi
 kubectl -n "${APP_NS}" get pods -l app.kubernetes.io/name=envios-svc \
-  -o custom-columns='POD:.metadata.name,NODO:.spec.nodeName,IMAGEN:.spec.containers[0].image,LISTO:.status.containerStatuses[0].ready,REINICIOS:.status.containerStatuses[0].restartCount' \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.containers[?(@.name=="envios-svc")].image}{"\t"}listo={.status.containerStatuses[?(@.name=="envios-svc")].ready}{"\t"}reinicios={.status.containerStatuses[?(@.name=="envios-svc")].restartCount}{"\n"}{end}' \
   | tee "${EVIDENCE_DIR}/pods-envios.txt"
 if [[ -n "${IMAGE_TAG}" ]]; then
-  for img in $(kubectl -n "${APP_NS}" get pods -l app.kubernetes.io/name=envios-svc -o jsonpath='{.items[*].spec.containers[0].image}'); do
+  for img in $(kubectl -n "${APP_NS}" get pods -l app.kubernetes.io/name=envios-svc -o jsonpath='{.items[*].spec.containers[?(@.name=="envios-svc")].image}'); do
     [[ "${img}" == *":${IMAGE_TAG}" ]] || fail "pod con imagen ${img}; se esperaba la etiqueta ${IMAGE_TAG}"
   done
   ok "todas las réplicas usan la imagen :${IMAGE_TAG}"
@@ -121,11 +125,50 @@ for path in /actuator/prometheus /actuator/env /actuator/health /h2-console; do
 done
 ok "/actuator/* y /h2-console -> 404 en el puerto del API"
 
+echo "==> 6b. Malla Istio: sidecars, gateway, mTLS y autorización"
+for app in envios-svc postgres; do
+  names="$(kubectl -n "${APP_NS}" get pods -l "app.kubernetes.io/name=${app}" \
+    -o jsonpath='{range .items[*]}{.spec.containers[*].name} {.spec.initContainers[*].name}{"\n"}{end}')"
+  [[ -n "${names}" ]] && ! grep -v istio-proxy <<<"${names}" | grep -q . \
+    || fail "${app} tiene pods sin sidecar istio-proxy"
+done
+ok "todas las réplicas de envios-svc y postgres tienen sidecar istio-proxy"
+mode="$(kubectl -n "${APP_NS}" get peerauthentication default -o jsonpath='{.spec.mtls.mode}')"
+[[ "${mode}" == "STRICT" ]] || fail "PeerAuthentication del namespace en modo ${mode}"
+ok "PeerAuthentication STRICT: el tráfico entre servicios exige mTLS"
+code="$(curl -s -o /dev/null -w '%{http_code}' "${GATEWAY}/api/envios")"
+[[ "${code}" == "200" ]] || fail "gateway -> /api/envios = ${code}"
+server="$(curl -s -o /dev/null -D - "${GATEWAY}/api/envios" | tr -d '\r' | awk -F': ' 'tolower($1)=="server"{print $2}')"
+ok "istio-ingressgateway -> VirtualService -> envios-svc: 200 (server: ${server:-?})"
+for path in /actuator/prometheus /actuator/health /h2-console; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${GATEWAY}${path}")"
+  [[ "${code}" == "404" ]] || fail "el gateway publica ${path} (${code})"
+done
+ok "el gateway solo enruta /api/envios (Actuator y H2 -> 404)"
+# Un pod FUERA de la malla (namespace observability) intenta llamar al API en texto plano:
+# con mTLS STRICT la conexión debe ser rechazada.
+probe="mtls-check-${RANDOM}"
+overrides="$(jq -cn --arg n "${probe}" '{apiVersion:"v1",spec:{
+  securityContext:{runAsNonRoot:true,runAsUser:100,seccompProfile:{type:"RuntimeDefault"}},
+  containers:[{name:$n,image:"curlimages/curl:8.11.1",
+    command:["sh","-c","curl -s -o /dev/null -w %{http_code} --max-time 5 http://envios-svc.logifast:8080/api/envios; echo"],
+    securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')"
+plain="$(kubectl -n "${OBS_NS}" run "${probe}" --image=curlimages/curl:8.11.1 --restart=Never \
+  --rm -i --quiet --pod-running-timeout=2m --overrides="${overrides}" 2>/dev/null | tr -dc '0-9' | tail -c 3 || true)"
+echo "    llamada en texto plano desde fuera de la malla -> '${plain:-sin resultado}'"
+[[ -n "${plain}" ]] || fail "no se pudo ejecutar la prueba de mTLS (pod ${probe})"
+[[ "${plain}" == "000" || "${plain}" -ge 400 ]] || fail "envios-svc aceptó tráfico sin mTLS desde fuera de la malla (${plain})"
+ok "tráfico sin mTLS rechazado por el sidecar (zero trust)"
+kubectl -n "${APP_NS}" get gateway,virtualservice,destinationrule,peerauthentication,authorizationpolicy \
+  > "${EVIDENCE_DIR}/istio-recursos.txt"
+
 if [[ -n "${PUBLIC_SERVICE}" ]]; then
+  pub_ns="${PUBLIC_SERVICE%%/*}"
+  pub_name="${PUBLIC_SERVICE##*/}"
   echo "==> 7. Acceso público por el balanceador de AWS (${PUBLIC_SERVICE})"
   host=""
   for _ in $(seq 1 60); do
-    host="$(kubectl -n "${APP_NS}" get svc "${PUBLIC_SERVICE}" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}')"
+    host="$(kubectl -n "${pub_ns}" get svc "${pub_name}" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}')"
     [[ -n "${host}" ]] && break
     sleep 5
   done
@@ -171,6 +214,19 @@ curl -fsS http://127.0.0.1:19090/api/v1/targets \
 PROMETHEUS_URL=http://127.0.0.1:19090 EVIDENCE_DIR="${EVIDENCE_DIR}" MAX_ATTEMPTS=45 \
   CONTAINER_SELECTOR='namespace="logifast",container="envios-svc"' \
   bash scripts/verify-ep3-metrics.sh
+
+echo "==> 9b. Prometheus: métricas de la malla Istio (sidecar Envoy)"
+istio_total=0
+for _ in $(seq 1 30); do
+  istio_total="$(curl -fsS --get --data-urlencode 'query=sum(istio_requests_total{reporter="destination",destination_workload="envios-svc"})' \
+    http://127.0.0.1:19090/api/v1/query | jq -r '.data.result[0].value[1] // "0"' | cut -d. -f1)"
+  [[ "${istio_total}" =~ ^[0-9]+$ ]] && (( istio_total > 0 )) && break
+  sleep 4
+done
+[[ "${istio_total}" =~ ^[0-9]+$ ]] && (( istio_total > 0 )) || fail "Prometheus no tiene istio_requests_total de envios-svc"
+curl -fsS --get --data-urlencode 'query=sum by (response_code, connection_security_policy) (istio_requests_total{reporter="destination",destination_workload="envios-svc"})' \
+  http://127.0.0.1:19090/api/v1/query | jq '.data.result' > "${EVIDENCE_DIR}/istio-requests.json"
+ok "istio_requests_total = ${istio_total} solicitudes registradas por la malla"
 
 echo "==> 10. Loki: logs de los pods centralizados por Alloy"
 count=0

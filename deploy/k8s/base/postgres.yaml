@@ -26,6 +26,11 @@ spec:
         app.kubernetes.io/name: postgres
         app.kubernetes.io/component: database
         app.kubernetes.io/part-of: logifast-envios
+      annotations:
+        sidecar.istio.io/proxyCPU: 50m
+        sidecar.istio.io/proxyMemory: 64Mi
+        sidecar.istio.io/proxyCPULimit: 300m
+        sidecar.istio.io/proxyMemoryLimit: 128Mi
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -115,6 +120,7 @@ spec:
     - name: postgres
       port: 5432
       targetPort: postgres
+      appProtocol: tcp
 ---
 # Solo las réplicas de envios-svc pueden abrir conexiones a la base de datos
 # (se aplica en clústeres con NetworkPolicy habilitado, p. ej. EKS con la opción
@@ -136,3 +142,9 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    # Sidecar Istio: health check del kubelet (15021) y métricas de Envoy (15090)
+    - ports:
+        - protocol: TCP
+          port: 15021
+        - protocol: TCP
+          port: 15090

@@ -30,6 +30,27 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_pod_node_name]
         target_label: node
 
+  # Métricas de la malla Istio: cada sidecar Envoy (y el ingress gateway) expone
+  # istio_requests_total, latencias y conexiones TCP en el puerto 15090.
+  - job_name: istio-envoy
+    metrics_path: /stats/prometheus
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [logifast, istio-system]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: http-envoy-prom
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: istio_requests_total|istio_request_duration_milliseconds_bucket|istio_tcp_connections_opened_total|istio_tcp_sent_bytes_total
+        action: keep
+
   # CPU y memoria por contenedor (cAdvisor integrado en el kubelet de cada nodo),
   # consultado a través del API server con el token del ServiceAccount.
   - job_name: kubernetes-cadvisor

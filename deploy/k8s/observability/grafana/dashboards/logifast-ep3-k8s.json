@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "Adaptación del dashboard logifast-ep3 (Docker Compose) para el clúster Kubernetes: CPU/memoria por pod desde cAdvisor del kubelet y logs desde Alloy (loki.source.kubernetes).",
+  "description": "Adaptación del dashboard logifast-ep3 (Docker Compose) para el clúster Kubernetes: CPU/memoria por pod desde cAdvisor del kubelet y logs desde Alloy (loki.source.kubernetes). Incluye métricas de la malla Istio (istio_requests_total, latencia y mTLS).",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -318,6 +318,90 @@
         "showLabels": true,
         "wrapLogMessage": true,
         "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 10,
+      "title": "Istio: solicitudes por código de respuesta (malla)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "expr": "sum by (response_code) (rate(istio_requests_total{reporter=\"destination\",destination_workload=\"envios-svc\",destination_workload_namespace=\"logifast\"}[5m]))",
+          "legendFormat": "HTTP {{response_code}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "title": "Istio: latencia p95 medida por el sidecar",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 40
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(istio_request_duration_milliseconds_bucket{reporter=\"destination\",destination_workload=\"envios-svc\",destination_workload_namespace=\"logifast\"}[5m])))",
+          "legendFormat": "p95",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "title": "Istio: tráfico por política de seguridad (mTLS)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 40
+      },
+      "targets": [
+        {
+          "expr": "sum by (connection_security_policy, source_workload) (rate(istio_requests_total{reporter=\"destination\",destination_workload=\"envios-svc\",destination_workload_namespace=\"logifast\"}[5m]))",
+          "legendFormat": "{{source_workload}} · {{connection_security_policy}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
       }
     }
   ],

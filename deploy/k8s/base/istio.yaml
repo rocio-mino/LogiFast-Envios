@@ -1,0 +1,161 @@
+# =============================================================================
+# Malla de servicios Istio para el namespace "logifast" (EFT · IE10 / IE12).
+#
+# Red:
+#  - Gateway + VirtualService: el único acceso externo entra por el
+#    istio-ingressgateway y solo a /api/envios (Actuator nunca se publica).
+#  - Timeout y reintentos seguros (solo si la solicitud no llegó a la app).
+#  - DestinationRule: balanceo LEAST_REQUEST, límite de conexiones y
+#    outlier detection (saca de rotación una réplica que responde 5xx).
+# Seguridad (zero trust):
+#  - PeerAuthentication STRICT: todo el tráfico entre pods de la malla va con mTLS.
+#    Excepción: el puerto de métricas 8081, que Prometheus (fuera de la malla) lee.
+#  - AuthorizationPolicy: envios-svc solo acepta el API desde el gateway y
+#    PostgreSQL solo acepta conexiones de la identidad de envios-svc.
+# Métricas: cada sidecar expone istio_requests_total y latencias en :15090,
+# que Prometheus recolecta (job istio-envoy) y Grafana muestra.
+# =============================================================================
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: logifast-gateway
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - "*"
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: envios-svc
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  hosts:
+    - "*"
+  gateways:
+    - logifast-gateway
+  http:
+    - name: api-envios
+      match:
+        - uri:
+            prefix: /api/envios
+      route:
+        - destination:
+            host: envios-svc.logifast.svc.cluster.local
+            port:
+              number: 8080
+      timeout: 10s
+      retries:
+        attempts: 2
+        perTryTimeout: 4s
+        # Solo errores donde la solicitud no alcanzó la aplicación: un POST nunca se duplica.
+        retryOn: connect-failure,refused-stream
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: envios-svc
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  host: envios-svc.logifast.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+    loadBalancer:
+      simple: LEAST_REQUEST
+    connectionPool:
+      tcp:
+        maxConnections: 100
+        connectTimeout: 3s
+      http:
+        http1MaxPendingRequests: 100
+        idleTimeout: 60s
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: envios-svc-metricas
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: envios-svc
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    # Prometheus (namespace observability, fuera de la malla) lee /actuator/prometheus
+    8081:
+      mode: PERMISSIVE
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: envios-svc
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: envios-svc
+  action: ALLOW
+  rules:
+    # API de negocio: solo desde el gateway de entrada
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account
+      to:
+        - operation:
+            ports: ["8080"]
+            paths: ["/api/envios", "/api/envios/*"]
+    # Métricas y health (solo lectura) en el puerto interno de administración
+    - to:
+        - operation:
+            ports: ["8081"]
+            methods: ["GET"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/part-of: logifast-envios
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - cluster.local/ns/logifast/sa/envios-svc
+      to:
+        - operation:
+            ports: ["5432"]

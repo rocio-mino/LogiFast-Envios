@@ -62,7 +62,10 @@ configMapGenerator:
 EOF
 cat "${RELEASE_DIR}/kustomization.yaml"
 
-echo "==> 2. Namespaces (Pod Security 'restricted')"
+echo "==> 2a. Malla de servicios Istio"
+bash scripts/install-istio.sh "${K8S_TARGET}"
+
+echo "==> 2. Namespaces (Pod Security 'restricted' + inyección de sidecar Istio)"
 kubectl apply -f deploy/k8s/base/namespace.yaml -f deploy/k8s/observability/namespace.yaml
 
 echo "==> 3. Secrets (se crean una sola vez, con valores aleatorios, fuera de Git)"
@@ -98,12 +101,32 @@ done
 end_epoch="$(date +%s)"
 DEPLOY_DURATION_SECONDS="$((end_epoch - start_epoch))"
 
+# Pods creados antes de habilitar la inyección no tienen sidecar: se reinician
+# una vez para que entren a la malla (mTLS y políticas de autorización).
+has_sidecar() {   # éxito solo si TODOS los pods del Deployment tienen istio-proxy
+  local names
+  names="$(kubectl -n "${APP_NS}" get pods -l "app.kubernetes.io/name=$1" \
+    -o jsonpath='{range .items[*]}{.spec.containers[*].name} {.spec.initContainers[*].name}{"\n"}{end}')"
+  [[ -n "${names}" ]] || return 1
+  ! grep -v istio-proxy <<<"${names}" | grep -q .
+}
+if [[ "${rollout_ok}" -eq 1 ]]; then
+  for d in postgres envios-svc; do
+    if ! has_sidecar "${d}"; then
+      echo "    ${d} sin sidecar Istio: reinicio controlado para incorporarlo a la malla"
+      kubectl -n "${APP_NS}" rollout restart "deployment/${d}"
+      kubectl -n "${APP_NS}" rollout status "deployment/${d}" --timeout="${ROLLOUT_TIMEOUT}" || rollout_ok=0
+    fi
+  done
+fi
+
 if [[ "${rollout_ok}" -ne 1 ]]; then
   echo "ERROR: uno o más Deployments no quedaron disponibles. Diagnóstico:" >&2
   kubectl get pods -A -o wide >&2 || true
   kubectl -n "${APP_NS}" get events --sort-by=.lastTimestamp >&2 || true
   kubectl -n "${OBS_NS}" get events --sort-by=.lastTimestamp >&2 || true
-  kubectl -n "${APP_NS}" logs deployment/envios-svc --tail=80 >&2 || true
+  kubectl -n "${APP_NS}" logs deployment/envios-svc -c envios-svc --tail=80 >&2 || true
+  kubectl -n "${APP_NS}" logs deployment/envios-svc -c istio-proxy --tail=40 >&2 || true
   exit 1
 fi
 
@@ -121,4 +144,5 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
 fi
 kubectl get pods -n "${APP_NS}" -o wide
 kubectl get pods -n "${OBS_NS}" -o wide
+kubectl get gateway,virtualservice,destinationrule,peerauthentication,authorizationpolicy -n "${APP_NS}"
 echo "DESPLIEGUE KUBERNETES (${K8S_TARGET}) COMPLETADO"
