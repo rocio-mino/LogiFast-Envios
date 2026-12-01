@@ -76,7 +76,9 @@ ac01() {
 ac02() {
   local r; r="$(http GET "${API}/${ID}")"
   [[ "$(status_of "${r}")" == "200" ]] || { echo "GET devolvió $(status_of "${r}")"; return 1; }
-  [[ "$(body_of "${r}" | jq -r '"\(.origen)|\(.pesoKg)"')" == "Santiago|2.5" ]] || { echo "datos distintos: $(body_of "${r}")"; return 1; }
+  # pesoKg se compara como número: PostgreSQL devuelve 2.50 (escala del NUMERIC) y H2 2.5
+  body_of "${r}" | jq -e '.origen == "Santiago" and (.pesoKg | tonumber) == 2.5' >/dev/null \
+    || { echo "datos distintos: $(body_of "${r}")"; return 1; }
 }
 ac03() {
   local r; r="$(http GET "${API}")"
